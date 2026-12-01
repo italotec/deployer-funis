@@ -57,8 +57,33 @@ def bootstrap_vps(vps, log=lambda msg: None):
     try:
         log("Instalando nginx e certbot...")
         session.run(BOOTSTRAP_CMD, timeout=600)
+        log("Habilitando compressão gzip no nginx...")
+        ensure_nginx_gzip(session)
     finally:
         session.close()
+
+
+# Habilita gzip também para respostas proxied (os funis node servem os assets via proxy).
+# No nginx.conf padrão do Debian/Ubuntu as linhas existem comentadas; só descomenta.
+NGINX_GZIP_SED = (
+    "sed -i "
+    "-e 's/^# gzip_vary on;/gzip_vary on;/' "
+    "-e 's/^# gzip_proxied any;/gzip_proxied any;/' "
+    "-e 's/^# gzip_comp_level 6;/gzip_comp_level 6;/' "
+    "-e 's|^# gzip_types text/plain text/css application/json application/javascript text/xml application/xml application/xml+rss text/javascript;|"
+    "gzip_types text/plain text/css application/json application/javascript text/javascript application/x-javascript text/xml application/xml image/svg+xml;|' "
+    "/etc/nginx/nginx.conf"
+)
+
+
+def ensure_nginx_gzip(session):
+    """Idempotente: comprime JS/CSS/JSON servidos pelos funis (node/php) via nginx.
+
+    Best-effort: só recarrega se `nginx -t` passar. Um site.conf quebrado já existente
+    (p.ex. de um deploy anterior do mesmo domínio, que configure_nginx sobrescreve logo
+    depois) não pode derrubar o deploy por causa de uma otimização opcional."""
+    session.run(NGINX_GZIP_SED)
+    session.run("nginx -t >/dev/null 2>&1 && systemctl reload nginx || true")
 
 
 def _missing_php_modules(session) -> list[str]:

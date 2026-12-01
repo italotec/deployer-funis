@@ -110,6 +110,7 @@ def upload_funnel(vps, funnel, funnels_dir: str, domain_name: str, log=lambda ms
     session = get_ssh_session(vps)
     session.connect()
     try:
+        provisioner.ensure_nginx_gzip(session)
         if funnel.stack == "node":
             _snapshot_persistent_state(session, webroot, domain_name)
         session.upload_dir(local_dir, webroot)
@@ -426,8 +427,29 @@ def issue_ssl(vps, domain_name: str, le_email: str, log=lambda msg: None):
             f"--non-interactive --agree-tos -m {le_email} --redirect",
             timeout=180,
         )
+        enable_http2(vps, domain_name, session, log=log)
     finally:
         session.close()
+
+
+def enable_http2(vps, domain_name: str, session=None, log=lambda msg: None):
+    """Idempotente: ativa HTTP/2 no listener 443 criado pelo certbot. O nginx do Debian
+    cria `listen 443 ssl;` sem http2; reescreve para `listen 443 ssl http2;` e recarrega."""
+    log("Habilitando HTTP/2...")
+    cmd = (
+        "cd /etc/nginx/sites-available && "
+        "sed -i 's/^[[:space:]]*listen 443 ssl;/listen 443 ssl http2;/' " + domain_name + ".conf && "
+        "nginx -t && systemctl reload nginx"
+    )
+    if session is not None:
+        session.run(cmd)
+    else:
+        own = get_ssh_session(vps)
+        own.connect()
+        try:
+            own.run(cmd)
+        finally:
+            own.close()
 
 
 def teardown(vps, domain_name: str, log=lambda msg: None):

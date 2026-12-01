@@ -27,10 +27,22 @@ def deploy_site_conf(vps, domain: str, conf_text: str, log=lambda msg: None) -> 
     try:
         available_path = f"/etc/nginx/sites-available/{domain}.conf"
         enabled_path = f"/etc/nginx/sites-enabled/{domain}.conf"
+        backup_path = f"{available_path}.bak"
+        # Guarda a versão anterior para restaurar se a nova não passar no `nginx -t` —
+        # um conf inválido em sites-enabled bloqueia o reload de todos os sites da VPS.
+        session.run(f"rm -f {backup_path}; if [ -f {available_path} ]; then cp {available_path} {backup_path}; fi")
         session.write_file(available_path, conf_text)
         session.run(f"ln -sf {available_path} {enabled_path}")
         log("Testando configuração do nginx...")
-        session.run("nginx -t")
+        try:
+            session.run("nginx -t")
+        except Exception:
+            session.run(
+                f"if [ -f {backup_path} ]; then mv -f {backup_path} {available_path}; "
+                f"else rm -f {available_path} {enabled_path}; fi"
+            )
+            raise
+        session.run(f"rm -f {backup_path}")
         session.run("systemctl reload nginx")
         return available_path
     finally:
