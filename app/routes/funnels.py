@@ -20,6 +20,7 @@ def funnel_detail(funnel_id):
     funnel = Funnel.query.filter_by(id=funnel_id, is_active=True).first_or_404()
     vpses = Vps.query.filter_by(user_id=current_user.id, status="ready").order_by(Vps.created_at.desc()).all()
     registrar_creds = ProviderCredential.query.filter_by(user_id=current_user.id, kind="registrar").order_by(ProviderCredential.label).all()
+    traffic_creds = ProviderCredential.query.filter_by(user_id=current_user.id, kind="traffic").order_by(ProviderCredential.label).all()
 
     live_deployment_by_domain = {}
     for dep in Deployment.query.filter_by(user_id=current_user.id, status="live").all():
@@ -47,6 +48,7 @@ def funnel_detail(funnel_id):
         funnel=funnel,
         vpses=vpses,
         registrar_creds=registrar_creds,
+        traffic_creds=traffic_creds,
         owned_domains=owned_domains,
     )
 
@@ -96,6 +98,15 @@ def deploy_funnel(funnel_id):
         )
         return redirect(url_for("funnels.funnel_detail", funnel_id=funnel_id))
 
+    traffic_cred = None
+    if request.form.get("traffic"):
+        traffic_cred = ProviderCredential.query.filter_by(
+            id=request.form.get("traffic_credential_id", type=int), user_id=current_user.id, kind="traffic"
+        ).first()
+        if not traffic_cred:
+            flash("Selecione uma credencial válida do Sistema Divisão Tráfego.", "error")
+            return redirect(url_for("funnels.funnel_detail", funnel_id=funnel_id))
+
     batch = DeployBatch(user_id=current_user.id, funnel_id=funnel.id, vps_id=vps.id, quantity=len(names), status="queued")
     db.session.add(batch)
     db.session.flush()
@@ -122,6 +133,8 @@ def deploy_funnel(funnel_id):
             domain_id=domain.id,
             vps_id=vps.id,
             status="queued",
+            traffic_requested=bool(traffic_cred),
+            traffic_credential_id=traffic_cred.id if traffic_cred else None,
         )
         db.session.add(dep)
 

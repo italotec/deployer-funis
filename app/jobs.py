@@ -8,8 +8,9 @@ from . import db
 from .models import Vps, Domain, Funnel, DeployBatch, Deployment, ProviderCredential
 from .services.vps import get_vps_provider
 from .services.registrar import get_registrar_provider
-from .services.deploy import provisioner, deployer, ports
+from .services.deploy import provisioner, deployer, ports, nginx
 from .services.google import accounts
+from .services.traffic.client import TrafficClient
 
 
 def _deploy_log_path(app, deployment_id):
@@ -127,6 +128,11 @@ def _run_single_deployment(app, deployment_id: int) -> bool:
         dep.last_message = "Live."
         db.session.commit()
         log(f"Deploy concluído: {dep.live_url}")
+
+        dep = db.session.get(Deployment, deployment_id)
+        if dep and dep.traffic_requested and dep.traffic_credential_id and not dep.traffic_enabled:
+            # falha aqui não derruba o deploy: o funil já está no ar, só sem roteamento
+            _enable_traffic(app, deployment_id)
         return True
     except Exception as exc:
         db.session.rollback()
@@ -188,6 +194,11 @@ def start_teardown_deployment_job(deployment_id: int):
                 deployer.teardown(vps, domain.name, log=lambda m: append_deploy_log(app, deployment_id, m))
             except Exception as exc:
                 append_deploy_log(app, deployment_id, f"Erro ao remover: {exc}")
+            if dep.traffic_campaign_id and dep.traffic_credential_id:
+                try:
+                    _traffic_client(dep).delete_campaign(dep.traffic_campaign_id)
+                except Exception as exc:
+                    append_deploy_log(app, deployment_id, f"Aviso: não foi possível apagar a campanha no Tráfego: {exc}")
             dep = db.session.get(Deployment, deployment_id)
             if dep:
                 db.session.delete(dep)
@@ -196,6 +207,94 @@ def start_teardown_deployment_job(deployment_id: int):
             log_path = _deploy_log_path(app, deployment_id)
             if os.path.exists(log_path):
                 os.remove(log_path)
+
+    threading.Thread(target=runner, daemon=True).start()
+
+
+# ---------------- Sistema Divisão Tráfego ----------------
+def _traffic_client(dep) -> TrafficClient:
+    cred = ProviderCredential.query.filter_by(id=dep.traffic_credential_id, user_id=dep.user_id, kind="traffic").first()
+    if not cred:
+        raise RuntimeError("Credencial do Sistema Divisão Tráfego não encontrada.")
+    return TrafficClient.from_secret(cred.get_secret())
+
+
+def _set_traffic(deployment_id, **fields):
+    d = db.session.get(Deployment, deployment_id)
+    if d:
+        for k, v in fields.items():
+            setattr(d, k, v)
+        db.session.commit()
+    return d
+
+
+def _enable_traffic(app, deployment_id: int) -> bool:
+    """Cria/atualiza a campanha no Tráfego e instala o gate no nginx da VPS do funil."""
+    dep = db.session.get(Deployment, deployment_id)
+    if not dep:
+        return False
+
+    def log(msg):
+        append_deploy_log(app, deployment_id, f"[tráfego] {msg}")
+        _set_traffic(deployment_id, traffic_message=msg)
+
+    try:
+        if dep.status != "live":
+            raise RuntimeError("O deploy precisa estar no ar (live) para ligar o roteamento.")
+        _set_traffic(deployment_id, traffic_status="enabling")
+        domain = db.session.get(Domain, dep.domain_id)
+        vps = db.session.get(Vps, dep.vps_id)
+        funnel = db.session.get(Funnel, dep.funnel_id)
+        client = _traffic_client(dep)
+        log("Criando campanha no Sistema Divisão Tráfego...")
+        camp = client.upsert_campaign(f"deployer:{dep.id}", f"{domain.name} · {funnel.name}", domain.name, True)
+        if not camp.get("gate_url"):
+            raise RuntimeError("O administrador do Tráfego ainda não configurou o endereço público (Configurações › Servidor).")
+        _set_traffic(deployment_id, traffic_campaign_id=camp["id"], traffic_panel_url=camp.get("panel_url", ""))
+        log("Instalando o gate no nginx da VPS...")
+        nginx.enable_gate(vps, domain.name, camp["gate_url"], camp["gate_key"], log=log)
+        _set_traffic(deployment_id, traffic_enabled=True, traffic_status="on",
+                     traffic_message="Ativo: as páginas passam pelas regras do Tráfego.")
+        return True
+    except Exception as exc:
+        db.session.rollback()
+        append_deploy_log(app, deployment_id, f"[tráfego] ERRO: {exc}")
+        d = db.session.get(Deployment, deployment_id)
+        _set_traffic(deployment_id, traffic_status="error", traffic_message=f"Erro: {exc}",
+                     traffic_enabled=bool(d and d.traffic_enabled))
+        return False
+
+
+def _disable_traffic(app, deployment_id: int) -> bool:
+    dep = db.session.get(Deployment, deployment_id)
+    if not dep:
+        return False
+    try:
+        _set_traffic(deployment_id, traffic_status="disabling")
+        vps = db.session.get(Vps, dep.vps_id)
+        domain = db.session.get(Domain, dep.domain_id)
+        nginx.disable_gate(vps, domain.name, log=lambda m: append_deploy_log(app, deployment_id, f"[tráfego] {m}"))
+        msg = "Desligado: o funil é servido direto."
+        if dep.traffic_campaign_id and dep.traffic_credential_id:
+            try:
+                _traffic_client(dep).set_enabled(dep.traffic_campaign_id, False)
+            except Exception as exc:  # o gate já saiu do nginx; a campanha pausada é só cosmética
+                msg += f" (aviso: não foi possível pausar a campanha no Tráfego: {exc})"
+        _set_traffic(deployment_id, traffic_enabled=False, traffic_requested=False, traffic_status="off", traffic_message=msg)
+        return True
+    except Exception as exc:
+        db.session.rollback()
+        append_deploy_log(app, deployment_id, f"[tráfego] ERRO ao desligar: {exc}")
+        _set_traffic(deployment_id, traffic_status="error", traffic_message=f"Erro ao desligar: {exc}")
+        return False
+
+
+def start_traffic_job(deployment_id: int, enable: bool):
+    app = current_app._get_current_object()
+
+    def runner():
+        with app.app_context():
+            (_enable_traffic if enable else _disable_traffic)(app, deployment_id)
 
     threading.Thread(target=runner, daemon=True).start()
 

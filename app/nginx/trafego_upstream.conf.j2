@@ -1,0 +1,6 @@
+# Gerado pelo Deployer Funis: conexão reaproveitada (keepalive) com o Sistema Divisão Tráfego para {{ domain }}.
+upstream {{ upstream }} {
+    server {{ gate_host }}:{{ gate_port }};
+    keepalive 8;
+    keepalive_timeout 60s;
+}

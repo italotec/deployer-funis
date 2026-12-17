@@ -36,6 +36,58 @@
   </div>
 </div>
 
+{% set ts = dep.traffic_status %}
+<div class="card mb-4">
+  <div class="flex items-center justify-between gap-3 flex-wrap">
+    <div>
+      <div class="font-semibold">Roteamento de tráfego</div>
+      <div class="text-xs text-zinc-500">Filtra e direciona os visitantes (país, dispositivo, robôs, UTM...) pelo Sistema Divisão Tráfego antes de mostrar o funil. Se o Tráfego cair, o funil continua abrindo.</div>
+    </div>
+    <span class="badge
+      {% if ts == 'on' %} bg-emerald-900 text-emerald-300
+      {% elif ts == 'error' %} bg-red-900 text-red-300
+      {% elif ts in ('enabling', 'disabling') %} bg-yellow-900 text-yellow-300
+      {% else %} bg-zinc-800 text-zinc-300 {% endif %}">
+      {{ {"on": "ligado", "error": "erro", "enabling": "ligando...", "disabling": "desligando...", "off": "desligado"}.get(ts, "desligado") }}
+    </span>
+  </div>
+  {% if dep.traffic_message %}<div class="text-xs mt-2 break-all {{ 'text-red-400' if ts == 'error' else 'text-zinc-400' }}">{{ dep.traffic_message }}</div>{% endif %}
+
+  <div class="flex gap-2 mt-3 items-center flex-wrap">
+    {% if dep.traffic_enabled %}
+      {% if dep.traffic_panel_url %}
+        <a href="{{ dep.traffic_panel_url }}" target="_blank" rel="noopener" class="btn bg-cyan-800 hover:bg-cyan-700 text-xs">Abrir regras no Tráfego</a>
+      {% endif %}
+      <form method="post" action="{{ url_for('deployments.toggle_traffic', deployment_id=dep.id) }}" onsubmit="return confirm('Desligar o roteamento? O funil passa a ser servido direto.');">
+        <input type="hidden" name="action" value="off">
+        <button class="btn bg-zinc-800 hover:bg-zinc-700 text-xs" type="submit" {{ 'disabled' if ts in ('enabling', 'disabling') }}>Desligar</button>
+      </form>
+      {% if ts == 'error' %}
+      <form method="post" action="{{ url_for('deployments.toggle_traffic', deployment_id=dep.id) }}">
+        <input type="hidden" name="action" value="on">
+        <button class="btn bg-yellow-700 hover:bg-yellow-600 text-xs" type="submit">Tentar ligar de novo</button>
+      </form>
+      {% endif %}
+    {% elif dep.status != 'live' %}
+      <div class="text-xs text-zinc-500">Disponível quando o deploy estiver no ar.</div>
+    {% elif not traffic_creds %}
+      <div class="text-xs text-zinc-400">Cadastre a credencial do Sistema Divisão Tráfego em <a class="text-cyan-400 hover:underline" href="{{ url_for('credentials.credentials_page') }}">Credenciais</a> para ligar.</div>
+    {% else %}
+      <form method="post" action="{{ url_for('deployments.toggle_traffic', deployment_id=dep.id) }}" class="flex gap-2 items-center flex-wrap">
+        <input type="hidden" name="action" value="on">
+        {% if traffic_creds|length > 1 %}
+        <select name="credential_id" class="input text-xs w-auto">
+          {% for c in traffic_creds %}<option value="{{ c.id }}" {{ 'selected' if c.id == dep.traffic_credential_id }}>{{ c.label }}</option>{% endfor %}
+        </select>
+        {% else %}
+        <input type="hidden" name="credential_id" value="{{ traffic_creds[0].id }}">
+        {% endif %}
+        <button class="btn bg-emerald-700 hover:bg-emerald-600 text-xs" type="submit" {{ 'disabled' if ts in ('enabling', 'disabling') }}>{{ 'Tentar ligar de novo' if ts == 'error' else 'Ligar roteamento' }}</button>
+      </form>
+    {% endif %}
+  </div>
+</div>
+
 <div class="card">
   <div class="font-semibold mb-2">Log ao vivo</div>
   <pre id="log" class="text-xs bg-black rounded-lg p-3 h-96 overflow-y-auto whitespace-pre-wrap"></pre>
@@ -46,6 +98,11 @@
   const statusEl = document.getElementById("status-badge");
   const proto = location.protocol === "https:" ? "wss" : "ws";
   const ws = new WebSocket(`${proto}://${location.host}/deploys/ws?id={{ dep.id }}&token={{ current_user.api_key }}`);
+
+  {% if ts in ('enabling', 'disabling') %}
+  // o roteamento liga/desliga em segundo plano: recarrega até terminar
+  setTimeout(() => location.reload(), 4000);
+  {% endif %}
 
   ws.onmessage = (evt) => {
     if (evt.data.startsWith("__STATUS__:")) {

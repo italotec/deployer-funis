@@ -81,6 +81,17 @@ def create_app(run_startup_sweep: bool = False):
         existing_deployment_columns = {row[1] for row in db.session.execute(db.text("PRAGMA table_info(deployment)"))}
         if "app_port" not in existing_deployment_columns:
             db.session.execute(db.text("ALTER TABLE deployment ADD COLUMN app_port INTEGER NOT NULL DEFAULT 0"))
+        for col, ddl in (
+            ("traffic_enabled", "BOOLEAN NOT NULL DEFAULT 0"),
+            ("traffic_credential_id", "INTEGER REFERENCES provider_credential(id)"),
+            ("traffic_campaign_id", "INTEGER"),
+            ("traffic_panel_url", "VARCHAR(255) NOT NULL DEFAULT ''"),
+            ("traffic_status", "VARCHAR(16) NOT NULL DEFAULT ''"),
+            ("traffic_message", "TEXT NOT NULL DEFAULT ''"),
+            ("traffic_requested", "BOOLEAN NOT NULL DEFAULT 0"),
+        ):
+            if col not in existing_deployment_columns:
+                db.session.execute(db.text(f"ALTER TABLE deployment ADD COLUMN {col} {ddl}"))
         db.session.commit()
 
         existing_domain_columns = {row[1] for row in db.session.execute(db.text("PRAGMA table_info(domain)"))}
@@ -135,7 +146,12 @@ def create_app(run_startup_sweep: bool = False):
             for b in stuck_batches:
                 b.status = "done_with_errors"
 
-            if stuck_gsc or stuck_vps or stuck_deployments or stuck_batches:
+            stuck_traffic = Deployment.query.filter(Deployment.traffic_status.in_(["enabling", "disabling"])).all()
+            for d in stuck_traffic:
+                d.traffic_status = "error"
+                d.traffic_message = "Interrompido: servidor reiniciou. Tente de novo."
+
+            if stuck_gsc or stuck_vps or stuck_deployments or stuck_batches or stuck_traffic:
                 db.session.commit()
 
         # Seed admin df/df

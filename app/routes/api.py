@@ -30,6 +30,30 @@ def status():
     })
 
 
+def _traffic_out(d):
+    return {
+        "deployment_id": d.id, "domain": d.domain.name if d.domain else None, "status": d.status,
+        "traffic_enabled": d.traffic_enabled, "traffic_status": d.traffic_status or "off",
+        "traffic_message": d.traffic_message, "traffic_panel_url": d.traffic_panel_url,
+        "traffic_credential_id": d.traffic_credential_id,
+    }
+
+
+@bp.route("/deployments/<int:deployment_id>/traffic", methods=["GET", "POST"])
+@require_api_key
+def deployment_traffic(deployment_id):
+    """GET: estado do roteamento. POST {"enabled": true|false, "credential_id": opcional}: liga/desliga."""
+    from .deployments import set_traffic
+    d = Deployment.query.filter_by(id=deployment_id, user_id=request.api_user.id).first()
+    if not d:
+        return jsonify({"error": "deployment not found"}), 404
+    if request.method == "GET":
+        return jsonify(_traffic_out(d))
+    body = request.get_json(silent=True) or {}
+    ok, msg = set_traffic(d, bool(body.get("enabled")), body.get("credential_id"))
+    return jsonify({"ok": ok, "message": msg, **_traffic_out(d)}), (202 if ok else 409)
+
+
 @bp.route("/vps")
 @require_api_key
 def list_vps():

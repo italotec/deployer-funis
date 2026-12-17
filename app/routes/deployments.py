@@ -5,7 +5,7 @@ from flask import Blueprint, render_template, redirect, url_for, flash, request,
 from flask_login import login_required, current_user
 
 from .. import db, jobs
-from ..models import Deployment, User
+from ..models import Deployment, ProviderCredential, User
 
 bp = Blueprint("deployments", __name__, url_prefix="/deploys")
 
@@ -26,7 +26,41 @@ def deployment_detail(deployment_id):
     if not current_user.api_key:
         current_user.generate_api_key()
         db.session.commit()
-    return render_template("deployment_detail.html", title="Deploy", dep=dep)
+    traffic_creds = ProviderCredential.query.filter_by(user_id=current_user.id, kind="traffic").order_by(ProviderCredential.label).all()
+    return render_template("deployment_detail.html", title="Deploy", dep=dep, traffic_creds=traffic_creds)
+
+
+def set_traffic(dep, enable: bool, credential_id=None) -> tuple[bool, str]:
+    """Liga/desliga o roteamento pelo Sistema Divisão Tráfego. Usado pela tela e pela API."""
+    if dep.traffic_status in ("enabling", "disabling"):
+        return False, "Já existe uma operação de roteamento em andamento."
+    if enable:
+        if dep.status != "live":
+            return False, "O deploy precisa estar no ar (live) para ligar o roteamento."
+        cred_id = credential_id or dep.traffic_credential_id
+        cred = ProviderCredential.query.filter_by(id=cred_id, user_id=dep.user_id, kind="traffic").first() if cred_id else None
+        if not cred:
+            return False, "Escolha uma credencial do Sistema Divisão Tráfego (cadastre em Credenciais)."
+        dep.traffic_credential_id = cred.id
+        dep.traffic_status = "enabling"
+        dep.traffic_message = "Ligando..."
+    else:
+        if not dep.traffic_enabled and dep.traffic_status != "error":
+            return False, "O roteamento já está desligado."
+        dep.traffic_status = "disabling"
+        dep.traffic_message = "Desligando..."
+    db.session.commit()
+    jobs.start_traffic_job(dep.id, enable)
+    return True, "Ligando o roteamento..." if enable else "Desligando o roteamento..."
+
+
+@bp.route("/<int:deployment_id>/trafego", methods=["POST"])
+@login_required
+def toggle_traffic(deployment_id):
+    dep = Deployment.query.filter_by(id=deployment_id, user_id=current_user.id).first_or_404()
+    ok, msg = set_traffic(dep, request.form.get("action") == "on", request.form.get("credential_id", type=int))
+    flash(msg, "success" if ok else "error")
+    return redirect(url_for("deployments.deployment_detail", deployment_id=dep.id))
 
 
 @bp.route("/<int:deployment_id>/retry", methods=["POST"])

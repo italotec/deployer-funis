@@ -86,6 +86,23 @@
         </div>
         {% endif %}
 
+        {% if traffic_creds %}
+        <div class="pt-2 border-t border-zinc-800">
+          <label class="flex items-center gap-2 text-sm text-zinc-300">
+            <input type="checkbox" name="traffic" value="1" id="traffic-check">
+            Rotear o tráfego pelo Sistema Divisão Tráfego
+          </label>
+          <div class="text-xs text-zinc-500 mt-1">Liga automaticamente quando o deploy ficar no ar. As regras ficam no painel do Tráfego.</div>
+          {% if traffic_creds|length > 1 %}
+          <select name="traffic_credential_id" class="input mt-2">
+            {% for c in traffic_creds %}<option value="{{ c.id }}">{{ c.label }}</option>{% endfor %}
+          </select>
+          {% else %}
+          <input type="hidden" name="traffic_credential_id" value="{{ traffic_creds[0].id }}">
+          {% endif %}
+        </div>
+        {% endif %}
+
         <button class="btn bg-emerald-700 hover:bg-emerald-600 w-full justify-center" type="submit" id="deploy-btn" disabled>Implantar</button>
       </form>
     {% endif %}

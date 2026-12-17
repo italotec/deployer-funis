@@ -5,9 +5,24 @@ from flask import Blueprint, render_template, request, redirect, url_for, flash,
 from flask_login import login_required, current_user
 
 from .. import db
-from ..models import ProviderCredential, Domain, Vps
+from ..models import ProviderCredential, Domain, Vps, Deployment
 from ..services.vps import list_vps_providers, get_vps_provider, provider_meta as vps_provider_meta
 from ..services.registrar import list_registrar_providers, get_registrar_provider, provider_meta as registrar_provider_meta
+from ..services.traffic.client import TrafficClient
+
+# Sistema Divisão Tráfego: roteia os funis no ar por regras (país, dispositivo, robôs...).
+TRAFFIC_META = {
+    "trafego": {
+        "fields": [
+            {"name": "base_url", "label": "Endereço do painel do Tráfego", "type": "url", "required": True,
+             "help": "ex.: https://trafego.seudominio.com (Configurações › Integração, no Tráfego)"},
+            {"name": "api_key", "label": "Chave de API", "type": "password", "required": True,
+             "help": "Gerada no Tráfego em Configurações. Começa com trf_."},
+        ],
+        "requires_contact": False,
+        "billing": "",
+    }
+}
 
 bp = Blueprint("credentials", __name__, url_prefix="/credenciais")
 
@@ -16,6 +31,7 @@ def _build_provider_meta():
     return {
         "vps": {name: vps_provider_meta(name) for name in list_vps_providers()},
         "registrar": {name: registrar_provider_meta(name) for name in list_registrar_providers()},
+        "traffic": TRAFFIC_META,
     }
 
 
@@ -66,11 +82,11 @@ def _parse_credential_form():
     provider = request.form.get("provider", "").strip()
     label = request.form.get("label", "").strip()
 
-    if kind not in ("vps", "registrar"):
+    if kind not in ("vps", "registrar", "traffic"):
         flash("Tipo de credencial inválido.", "error")
         return None, None, None, None
 
-    valid_providers = list_vps_providers() if kind == "vps" else list_registrar_providers()
+    valid_providers = {"vps": list_vps_providers, "registrar": list_registrar_providers, "traffic": lambda: list(TRAFFIC_META)}[kind]()
     if provider not in valid_providers:
         flash("Provedor inválido.", "error")
         return None, None, None, None
@@ -157,11 +173,18 @@ def test_credential(cred_id):
     cred = ProviderCredential.query.filter_by(id=cred_id, user_id=current_user.id).first_or_404()
     secret = cred.get_secret()
     try:
-        if cred.kind == "vps":
+        if cred.kind == "traffic":
+            me = TrafficClient.from_secret(secret).me()
+            ok = True
+            message = f"Conectado como {me.get('username')}."
+            if not me.get("gate_ready"):
+                ok, message = False, message + " Falta o administrador configurar o endereço público (gate) no Tráfego."
+        elif cred.kind == "vps":
             provider = get_vps_provider(cred.provider, secret)
+            ok, message = provider.test_connection()
         else:
             provider = get_registrar_provider(cred.provider, secret)
-        ok, message = provider.test_connection()
+            ok, message = provider.test_connection()
     except Exception as exc:
         ok, message = False, str(exc)
     return jsonify({"ok": ok, "message": message})
@@ -174,8 +197,11 @@ def delete_credential(cred_id):
 
     linked_domains = Domain.query.filter_by(credential_id=cred.id).count()
     linked_vpses = Vps.query.filter_by(credential_id=cred.id).count()
-    if linked_domains or linked_vpses:
+    linked_traffic = Deployment.query.filter_by(traffic_credential_id=cred.id, traffic_enabled=True).count()
+    if linked_domains or linked_vpses or linked_traffic:
         parts = []
+        if linked_traffic:
+            parts.append(f"{linked_traffic} deploy(s) com roteamento ligado")
         if linked_domains:
             parts.append(f"{linked_domains} domínio(s)")
         if linked_vpses:

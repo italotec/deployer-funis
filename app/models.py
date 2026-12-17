@@ -53,8 +53,8 @@ class ProviderCredential(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     user_id = db.Column(db.Integer, db.ForeignKey("user.id"), nullable=False, index=True)
 
-    kind = db.Column(db.String(16), nullable=False)       # "vps" | "registrar"
-    provider = db.Column(db.String(32), nullable=False)    # "contabo" | "namecheap" | "njalla" | "mock"
+    kind = db.Column(db.String(16), nullable=False)       # "vps" | "registrar" | "google" | "traffic"
+    provider = db.Column(db.String(32), nullable=False)    # "contabo" | "namecheap" | "njalla" | "mock" | "trafego"
     label = db.Column(db.String(128), default="", nullable=False)
 
     secret_enc = db.Column(db.Text, nullable=False)  # Fernet-encrypted JSON blob
@@ -211,6 +211,17 @@ class Deployment(db.Model):
 
     last_message = db.Column(db.Text, default="", nullable=False)
     created_at = db.Column(db.DateTime, default=_now_sp, nullable=False)
+
+    # Roteamento pelo Sistema Divisão Tráfego (gate no nginx). traffic_status:
+    # "" (nunca ligado) | enabling | on | disabling | off | error
+    traffic_enabled = db.Column(db.Boolean, default=False, nullable=False)
+    traffic_credential_id = db.Column(db.Integer, db.ForeignKey("provider_credential.id"), nullable=True)
+    traffic_campaign_id = db.Column(db.Integer, nullable=True)
+    traffic_panel_url = db.Column(db.String(255), default="", nullable=False)
+    traffic_status = db.Column(db.String(16), default="", nullable=False)
+    traffic_message = db.Column(db.Text, default="", nullable=False)
+    # pedido no formulário de deploy: liga o roteamento assim que o deploy ficar live
+    traffic_requested = db.Column(db.Boolean, default=False, nullable=False)
 
     funnel = db.relationship("Funnel")
     domain = db.relationship("Domain")

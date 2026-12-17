@@ -1,6 +1,8 @@
 server {
     listen 80;
     server_name {{ domain }} www.{{ domain }};
+    # roteamento pelo Sistema Divisão Tráfego (só existe quando ligado no Deployer)
+    include /etc/nginx/trafego/{{ domain }}.gate*.conf;
     client_max_body_size 20m;
 
     location / {
