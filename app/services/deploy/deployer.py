@@ -101,6 +101,7 @@ def _restore_persistent_state(session, webroot: str, domain_name: str):
 def upload_funnel(vps, funnel, funnels_dir: str, domain_name: str, log=lambda msg: None) -> str:
     if funnel.stack == "php":
         provisioner.ensure_php(vps, log=log)
+        provisioner.ensure_php_pool(vps, log=log)
     elif funnel.stack == "node":
         provisioner.ensure_node(vps, log=log)
 

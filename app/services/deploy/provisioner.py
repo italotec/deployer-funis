@@ -135,6 +135,48 @@ def ensure_php(vps, log=lambda msg: None):
         session.close()
 
 
+# Configuração-base do pool PHP-FPM (aplicada a todo funil PHP novo, de forma
+# idempotente). Antes, o padrão do Debian/Ubuntu (pm.max_children=5) satura com
+# poucas requisições simultâneas — as chamadas ao gateway PIX (curl) e a consulta
+# de CNPJ prendem workers por segundos, e o restante entra em fila até dar timeout
+# no nginx ("upstream timed out" / "failed to fetch" no front). Estes valores são o
+# padrão que se aplica a qualquer VPS nova sem precisar ajustar manualmente.
+PHP_POOL_SED = (
+    "php_fpm_pool=$(ls /etc/php/*/fpm/pool.d/www.conf 2>/dev/null | head -1); "
+    "[ -n \"$php_fpm_pool\" ] || exit 0; "
+    "sed -i "
+    "-e 's/^pm.max_children = .*/pm.max_children = 150/' "
+    "-e 's/^pm.start_servers = .*/pm.start_servers = 40/' "
+    "-e 's/^pm.min_spare_servers = .*/pm.min_spare_servers = 20/' "
+    "-e 's/^pm.max_spare_servers = .*/pm.max_spare_servers = 80/' "
+    "-e 's/^;\\?request_terminate_timeout = .*/request_terminate_timeout = 30s/' "
+    "$php_fpm_pool"
+)
+
+PHP_INI_SED = (
+    "php_ini=$(ls /etc/php/*/fpm/php.ini 2>/dev/null | head -1); "
+    "[ -n \"$php_ini\" ] || exit 0; "
+    "sed -i 's/^memory_limit = .*/memory_limit = 256M/' $php_ini; "
+    "{ systemctl restart 'php*-fpm' 2>/dev/null || true; }"
+)
+
+
+def ensure_php_pool(vps, log=lambda msg: None):
+    """Aplica a configuração-base de desempenho do PHP-FPM (pool + memory_limit +
+    request_terminate_timeout). Idempotente: roda com segurança a cada deploy e
+    descobre sozinho a versão do PHP instalada (ex.: 8.1, 8.3)."""
+    if vps.provider == "mock":
+        return
+    session = get_ssh_session(vps)
+    session.connect()
+    try:
+        log("Aplicando configuração-base do PHP-FPM (pool/memory_limit)...")
+        session.run(PHP_POOL_SED, timeout=120)
+        session.run(PHP_INI_SED, timeout=120)
+    finally:
+        session.close()
+
+
 NODE_CMD = (
     "export DEBIAN_FRONTEND=noninteractive && "
     f"{APT_WAIT} && "
