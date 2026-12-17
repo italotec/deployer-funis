@@ -8,7 +8,9 @@
 
 auth_request /__trf_gate;
 auth_request_set $trf_location $upstream_http_x_trf_location;
-auth_request_set $trf_cookie $upstream_http_x_trf_set_cookie;
+# $sent_http_: na 2a passada (redirect interno) o cookie vem do header que a própria location devolve
+auth_request_set $trf_cookie $sent_http_x_trf_set_cookie;
+auth_request_set $trf_done 1;
 add_header Set-Cookie $trf_cookie always;
 error_page 401 = @trf_redirect;
 error_page 403 = @trf_block;
@@ -16,7 +18,13 @@ error_page 403 = @trf_block;
 location = /__trf_gate {
     internal;
     auth_request off;
+    uninitialized_variable_warn off;
 
+    # redirect interno (index / try_files -> index.php): a decisão já foi tomada nesta requisição
+    if ($trf_done) {
+        add_header X-Trf-Set-Cookie $trf_cookie always;
+        return 204;
+    }
     if ($request_method !~ ^(GET|HEAD)$) { return 204; }
     if ($http_sec_fetch_dest ~* ^(script|style|image|font|empty|audio|video|track|manifest|worker|sharedworker|serviceworker|object|embed)$) { return 204; }
     if ($http_upgrade) { return 204; }
