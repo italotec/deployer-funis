@@ -8,6 +8,7 @@
 
 auth_request /__trf_gate;
 auth_request_set $trf_location $upstream_http_x_trf_location;
+auth_request_set $trf_page $upstream_http_x_trf_page;
 # $sent_http_: na 2a passada (redirect interno) o cookie vem do header que a própria location devolve
 auth_request_set $trf_cookie $sent_http_x_trf_set_cookie;
 auth_request_set $trf_done 1;
@@ -62,6 +63,32 @@ location @trf_pass {
 location @trf_redirect {
     auth_request off;
     add_header Set-Cookie $trf_cookie always;
+    add_header Cache-Control "no-store" always;
+    # redirecionar
+    if ($trf_page = "") { return 302 $trf_location; }
+    # "Servir página": mostra a página do Tráfego no próprio domínio, na mesma URL (sem redirecionar)
+    if ($trf_page) { proxy_pass https://{{ upstream }}/_p/$trf_page; }
+    proxy_method GET;
+    proxy_http_version 1.1;
+    proxy_pass_request_body off;
+    proxy_set_header Content-Length "";
+    proxy_set_header Connection "";
+    proxy_set_header Cookie "";
+    proxy_set_header Host {{ gate_host }};
+    proxy_ssl_server_name on;
+    proxy_ssl_name {{ gate_host }};
+    proxy_connect_timeout 2s;
+    proxy_read_timeout 5s;
+    proxy_hide_header Set-Cookie;
+    proxy_hide_header Cache-Control;
+    # se o Tráfego não responder, cai no redirecionamento para a página hospedada nele
+    recursive_error_pages on;
+    proxy_intercept_errors on;
+    error_page 500 502 503 504 = @trf_page_fallback;
+}
+
+location @trf_page_fallback {
+    auth_request off;
     add_header Cache-Control "no-store" always;
     return 302 $trf_location;
 }
